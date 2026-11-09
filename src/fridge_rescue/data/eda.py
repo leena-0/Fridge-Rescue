@@ -24,6 +24,13 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 
 def _list_length(value: object) -> float:
+    """Calculate the length of a list stored as a Python object or string.
+
+    Args:
+        value: List object or string representation of a list.
+    Returns:
+        Number of list elements as a float, or NaN for invalid values.
+    """
     if isinstance(value, list):
         return float(len(value))
     if not isinstance(value, str) or not value.strip():
@@ -36,6 +43,13 @@ def _list_length(value: object) -> float:
 
 
 def _base_summary(frame: pd.DataFrame) -> dict[str, Any]:
+    """Create basic dataset statistics.
+
+    Args:
+        frame: DataFrame to summarize.
+    Returns:
+        Dictionary containing row count, columns, duplicates, and missing values.
+    """
     return {
         "rows_loaded": int(len(frame)),
         "columns": list(frame.columns),
@@ -52,6 +66,17 @@ def _save_histogram(
     output_path: Path,
     bins: int,
 ) -> None:
+    """Create and save a histogram for numeric values.
+
+    Args:
+        values: Series containing values to plot.
+        title: Chart title.
+        xlabel: Label for the horizontal axis.
+        output_path: Destination path for the image file.
+        bins: Number of histogram bins.
+    Returns:
+        None. Saves the histogram image to the specified path.
+    """
     clean_values = pd.to_numeric(values, errors="coerce").dropna()
     fig, axis = plt.subplots(figsize=(8, 5))
     if clean_values.empty:
@@ -73,6 +98,16 @@ def _save_bar_chart(
     xlabel: str,
     output_path: Path,
 ) -> None:
+    """Create and save a bar chart showing categorical value counts.
+
+    Args:
+        values: Series containing categorical values.
+        title: Chart title.
+        xlabel: Label for the horizontal axis.
+        output_path: Destination path for the image file.
+    Returns:
+        None. Saves the bar chart image to the specified path.
+    """
     counts = values.dropna().astype(str).value_counts().sort_index()
     fig, axis = plt.subplots(figsize=(8, 5))
     if counts.empty:
@@ -93,7 +128,15 @@ def analyze_foodcom(
     figure_dir: Path,
     histogram_bins: int,
 ) -> dict[str, Any]:
-    """Summarize Food.com recipes/interactions and save core EDA plots."""
+    """Analyze Food.com recipes and interactions and generate EDA plots.
+
+    Args:
+        data: FoodComData containing recipe and interaction DataFrames.
+        figure_dir: Directory where generated figures are saved.
+        histogram_bins: Number of bins used in histograms.
+    Returns:
+        Dictionary containing recipe and interaction statistics.
+    """
 
     recipes = data.recipes.copy()
     interactions = data.interactions.copy()
@@ -172,7 +215,15 @@ def analyze_recipenlg(
     figure_dir: Path,
     histogram_bins: int,
 ) -> dict[str, Any]:
-    """Summarize RecipeNLG and save ingredient/source distributions."""
+    """Analyze RecipeNLG recipes and generate ingredient/source plots.
+
+    Args:
+        recipes: DataFrame containing RecipeNLG recipe records.
+        figure_dir: Directory where generated figures are saved.
+        histogram_bins: Number of bins used in histograms.
+    Returns:
+        Dictionary containing dataset, ingredient, title, and source statistics.
+    """
 
     recipes = recipes.copy()
     recipes["ingredient_count"] = recipes["NER"].map(_list_length)
@@ -204,6 +255,14 @@ def analyze_recipenlg(
 
 
 def _missing_values_table(summary: dict[str, Any]) -> pd.DataFrame:
+    """Convert missing-value summaries into a tabular DataFrame.
+
+    Args:
+        summary: Combined EDA summary dictionary for the datasets.
+    Returns:
+        DataFrame containing dataset, table, column, missing count,
+        and loaded row count.
+    """
     records: list[dict[str, Any]] = []
     for dataset, dataset_summary in summary["datasets"].items():
         tables = dataset_summary if dataset == "foodcom" else {"recipes": dataset_summary}
@@ -227,7 +286,15 @@ def run_eda(
     dataset: str = "all",
     max_rows: int | None = None,
 ) -> dict[str, Any]:
-    """Run EDA for one or both datasets and persist machine-readable outputs."""
+    """Run EDA for selected datasets and save summaries and figures.
+
+    Args:
+        config: Application configuration containing dataset and output paths.
+        dataset: Dataset selection: all, foodcom, or recipenlg.
+        max_rows: Optional maximum number of rows loaded per table.
+    Returns:
+        Dictionary containing the EDA summaries for selected datasets.
+    """
 
     if dataset not in {"all", "foodcom", "recipenlg"}:
         raise ValueError("dataset must be one of: all, foodcom, recipenlg")
@@ -276,6 +343,11 @@ def run_eda(
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    """Create the command-line argument parser.
+
+    Returns:
+        ArgumentParser configured with dataset, row limit, and config options.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--dataset",
@@ -294,6 +366,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    """Run the EDA command-line application and print dataset summaries.
+
+    Returns:
+        None. Saves EDA outputs and prints summary information.
+    """
     args = _build_parser().parse_args()
     config = load_config(args.config)
     max_rows = config.eda_default_max_rows if args.max_rows is None else args.max_rows

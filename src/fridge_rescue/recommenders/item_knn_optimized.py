@@ -26,6 +26,14 @@ class ItemKNNRecommender:
         n_neighbors: int = 50,
         min_similarity: float = 0.0,
     ) -> None:
+        """Initialize the item-item KNN model from training interactions.
+
+        Args:
+            train_interactions: User, recipe, and rating records.
+            recipes: Recipe metadata containing recipe_id.
+            n_neighbors: Maximum number of similar recipes per item.
+            min_similarity: Minimum adjusted cosine similarity threshold.
+        """
         required = {"user_id", "recipe_id", "rating"}
         missing = required - set(train_interactions.columns)
         if missing:
@@ -78,7 +86,7 @@ class ItemKNNRecommender:
 
         self.min_common_users = 2
         self.similarity_shrinkage = 10.0
-        self.neighbor_model = NearestNeighbors(metric="cosine", algorithm="brute", n_jobs=-1)
+        self.neighbor_model = NearestNeighbors(metric="cosine", algorithm="brute", n_jobs=2)
         self.neighbor_model.fit(self.item_user_matrix)
 
         self.user_rated_items = {
@@ -87,6 +95,13 @@ class ItemKNNRecommender:
         self.recipe_metadata = self.recipes.set_index("recipe_id")
 
     def _neighbors_for_item(self, item_idx: int):
+        """Find reliable neighboring recipes for a target recipe.
+
+        Args:
+            item_idx: Internal index of the target recipe.
+        Returns:
+            List of (neighbor index, adjusted similarity) tuples.
+        """
         # Retrieve a wider pool because candidates with too few co-raters
         # are discarded after the nearest-neighbor search.
         pool_size = min(max(self.n_neighbors * 5, self.n_neighbors + 1), len(self.recipe_ids))
@@ -119,6 +134,14 @@ class ItemKNNRecommender:
         return neighbors
 
     def predict_preference(self, user_id, recipe_id) -> float | None:
+        """Predict a user's rating for one recipe.
+
+        Args:
+            user_id: ID of the target user.
+            recipe_id: ID of the recipe to predict.
+        Returns:
+            Predicted rating between 1 and 5, or None if unavailable.
+        """
         if user_id not in self.user_to_index or recipe_id not in self.recipe_to_index:
             return None
         user_idx = self.user_to_index[user_id]
@@ -139,9 +162,78 @@ class ItemKNNRecommender:
         prediction = float(self.user_means.loc[user_id]) + numerator / denominator
         return float(np.clip(prediction, 1.0, 5.0))
 
+    def predict_preferences_for_items(self, user_id, recipe_ids) -> pd.DataFrame:
+        """Predict preferences for specified recipes using item-item neighbors.
+
+        Args:
+            user_id: ID of the target user.
+            recipe_ids: Recipe IDs to evaluate.
+        Returns:
+            DataFrame containing recipe_id and predicted_preference.
+        """
+        if user_id not in self.user_to_index:
+            raise ValueError(f"Unknown user_id: {user_id}")
+
+        user_idx = self.user_to_index[user_id]
+        rated_items = self.user_rated_items[user_idx]
+
+        target_indices = {
+            self.recipe_to_index[recipe_id]: recipe_id
+            for recipe_id in recipe_ids
+            if recipe_id in self.recipe_to_index
+        }
+
+        numerators: dict[int, float] = {}
+        denominators: dict[int, float] = {}
+
+        for rated_idx in rated_items:
+            centered_rating = float(self.user_item_matrix[user_idx, rated_idx])
+
+            for neighbor_idx, similarity in self._neighbors_for_item(rated_idx):
+                if neighbor_idx not in target_indices:
+                    continue
+
+                numerators[neighbor_idx] = (
+                    numerators.get(neighbor_idx, 0.0) + similarity * centered_rating
+                )
+                denominators[neighbor_idx] = denominators.get(neighbor_idx, 0.0) + abs(similarity)
+
+        predictions = []
+        user_mean = float(self.user_means.loc[user_id])
+
+        for recipe_idx, recipe_id in target_indices.items():
+            denominator = denominators.get(recipe_idx, 0.0)
+
+            if denominator == 0.0:
+                prediction = None
+            else:
+                prediction = user_mean + numerators[recipe_idx] / denominator
+                prediction = float(np.clip(prediction, 1.0, 5.0))
+
+            predictions.append(
+                {
+                    "recipe_id": recipe_id,
+                    "predicted_preference": prediction,
+                }
+            )
+
+        return pd.DataFrame(
+            predictions,
+            columns=["recipe_id", "predicted_preference"],
+        )
+
     def recommend(
         self, user_id, *, top_k: int = 10, max_minutes: float | None = None
     ) -> pd.DataFrame:
+        """Recommend unrated recipes based on item-item similarities.
+
+        Args:
+            user_id: ID of the target user.
+            top_k: Maximum number of recommendations.
+            max_minutes: Optional maximum cooking time.
+        Returns:
+            DataFrame of recommended recipes and predicted preferences.
+        """
         if user_id not in self.user_to_index:
             raise ValueError(f"Unknown user_id: {user_id}")
         if top_k < 1:

@@ -14,7 +14,15 @@ def precision_at_k(
     relevant: Iterable,
     k: int = 10,
 ) -> float:
-    """Calculate Precision@K."""
+    """Calculate Precision@K for a ranked recommendation list.
+
+    Args:
+        recommended: Ranked iterable of recommended item IDs.
+        relevant: Iterable of ground-truth relevant item IDs.
+        k: Number of top recommendations to evaluate.
+    Returns:
+        Precision score calculated as hits divided by k.
+    """
 
     if k < 1:
         raise ValueError("k must be positive")
@@ -34,7 +42,15 @@ def recall_at_k(
     relevant: Iterable,
     k: int = 10,
 ) -> float:
-    """Calculate Recall@K."""
+    """Calculate Recall@K for a ranked recommendation list.
+
+    Args:
+        recommended: Ranked iterable of recommended item IDs.
+        relevant: Iterable of ground-truth relevant item IDs.
+        k: Number of top recommendations to evaluate.
+    Returns:
+        Recall score calculated as hits divided by the number of relevant items.
+    """
 
     if k < 1:
         raise ValueError("k must be positive")
@@ -52,7 +68,15 @@ def ndcg_at_k(
     relevant: Iterable,
     k: int = 10,
 ) -> float:
-    """Calculate binary NDCG@K."""
+    """Calculate binary Normalized Discounted Cumulative Gain at K.
+
+    Args:
+        recommended: Ranked iterable of recommended item IDs.
+        relevant: Iterable of ground-truth relevant item IDs.
+        k: Number of top-ranked recommendations to evaluate.
+    Returns:
+        NDCG score normalized by the ideal ranking, between 0 and 1.
+    """
 
     if k < 1:
         raise ValueError("k must be positive")
@@ -76,10 +100,16 @@ def evaluate_recommendations(
     ground_truth: dict,
     k: int = 10,
 ) -> dict:
-    """Calculate macro Precision@K, Recall@K and NDCG@K.
+    """Evaluate recommendation quality using macro-averaged ranking metrics.
 
-    Both arguments map user_id to a list/set of recipe_ids.
-    Users without relevant test recipes are excluded.
+    Args:
+        recommendations: Dictionary mapping user IDs to ranked recipe ID lists.
+        ground_truth: Dictionary mapping user IDs to relevant recipe ID lists or sets.
+        k: Number of top recommendations considered for each user.
+    Returns:
+        Dictionary containing macro Precision@K, Recall@K, NDCG@K,
+        and the number of evaluated users.
+        Users without relevant test recipes are excluded.
     """
 
     users = [user_id for user_id, relevant in ground_truth.items() if len(relevant) > 0]
@@ -118,10 +148,18 @@ def tune_hybrid_weights(
     step: float = 0.1,
     metric: str = "ndcg@10",
 ) -> tuple[dict, pd.DataFrame]:
-    """Find weights with the best validation metric.
+    """Search for hybrid weights that maximize a validation metric.
 
-    validation_function(alpha, beta, gamma) must return a metric
-    dictionary, for example evaluate_recommendations() output.
+    Args:
+        validation_function: Callable that evaluates the model using
+            alpha, beta, and gamma weights and returns a metric dictionary.
+        step: Increment used to generate candidate weight values.
+        metric: Name of the validation metric to maximize.
+    Returns:
+        Tuple containing the best weight configuration and a DataFrame
+        with results for all evaluated weight combinations.
+
+    The three weights must sum to 1.0.
     """
 
     if not 0 < step <= 1:

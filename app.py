@@ -29,6 +29,17 @@ USER_MODE_LABELS = {"신규 사용자": UserMode.NEW, "기존 사용자": UserMo
 def _load_recommendation_service(
     recipe_path: str, train_path: str, synonym_path: str, max_top_k: int
 ):
+    """Load and initialize recommendation models and their service.
+
+    Args:
+        recipe_path: Path to the processed recipe Parquet file.
+        train_path: Path to the training interaction Parquet file.
+        synonym_path: Path to the ingredient synonym mapping file.
+        max_top_k: Maximum number of recommendations allowed.
+    Returns:
+        Configured RecommendationService with content, collaborative,
+        and hybrid recommendation rankers.
+    """
     synonyms = load_ingredient_synonyms(synonym_path)
     content = ContentBasedRecommender.from_parquet(
         recipe_path, synonyms=synonyms, max_top_k=max_top_k
@@ -39,6 +50,13 @@ def _load_recommendation_service(
     hybrid = HybridRecommender(content, collaborative)
 
     def collaborative_ranker(request):
+        """Generate recommendations using collaborative filtering.
+
+        Args:
+            request: RecommendationRequest containing user and ranking options.
+        Returns:
+            DataFrame of Item-KNN recommendations.
+        """
         try:
             user_id = int(request.user_id)
         except (TypeError, ValueError) as exc:
@@ -48,6 +66,14 @@ def _load_recommendation_service(
         )
 
     def hybrid_ranker(request):
+        """Generate recommendations using the hybrid ranking model.
+
+        Args:
+            request: RecommendationRequest containing user, ingredients,
+                and ranking options.
+        Returns:
+            DataFrame of hybrid recommendations.
+        """
         try:
             user_id = int(request.user_id)
         except (TypeError, ValueError) as exc:
@@ -62,6 +88,14 @@ def _load_recommendation_service(
 
 
 def _ingredient_badges(values, empty_text="없음"):
+    """Format ingredient values as inline Markdown badges.
+
+    Args:
+        values: Iterable or array-like collection of ingredient names.
+        empty_text: Text returned when no ingredient values are available.
+    Returns:
+        String containing formatted ingredient names or the empty text.
+    """
     if isinstance(values, (list, tuple)):
         items = list(values)
     elif hasattr(values, "tolist"):
@@ -72,6 +106,14 @@ def _ingredient_badges(values, empty_text="없음"):
 
 
 def _render_recommendations(results):
+    """Display recipe recommendation results in the Streamlit interface.
+
+    Args:
+        results: DataFrame containing recipe details, scores, and ingredient
+            matching information.
+    Returns:
+        None. Renders recommendation cards and metrics in the Streamlit app.
+    """
     if results.empty:
         st.warning("추천 결과가 없습니다. 재료나 사용자 ID를 확인해 주세요.")
         return

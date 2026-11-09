@@ -11,11 +11,23 @@ class HybridRecommender:
     """Combine Jaccard ingredient fit with Item-KNN preference predictions."""
 
     def __init__(self, content_recommender, collaborative_recommender):
+        """Initialize the hybrid recommender.
+
+        Args:
+            content_recommender: Ingredient-based recommendation model.
+            collaborative_recommender: Item-KNN collaborative filtering model.
+        """
         self.content_recommender = content_recommender
         self.collaborative_recommender = collaborative_recommender
 
     def weights_for_user(self, user_id) -> tuple[float, float]:
-        """Give content more weight for sparse users and KNN more for active users."""
+        """Calculate recommendation weights based on user rating history.
+
+        Args:
+            user_id: ID of the target user.
+        Returns:
+            Tuple of (content weight, collaborative filtering weight).
+        """
         user_idx = self.collaborative_recommender.user_to_index.get(user_id)
         if user_idx is None:
             return 1.0, 0.0
@@ -28,6 +40,16 @@ class HybridRecommender:
         return 1.0 - collaborative_weight, collaborative_weight
 
     def recommend(self, user_id, ingredients, *, top_k=10, max_minutes=None):
+        """Generate recommendations by combining content and Item-KNN scores.
+
+        Args:
+            user_id: ID of the target user.
+            ingredients: Ingredients supplied by the user.
+            top_k: Maximum number of recipes to return.
+            max_minutes: Optional maximum cooking time.
+        Returns:
+            DataFrame ranked by hybrid score with recommendation details.
+        """
         if top_k < 1:
             raise ValueError("top_k must be positive")
 
@@ -35,11 +57,13 @@ class HybridRecommender:
         content = self.content_recommender.recommend(
             ingredients, top_k=candidate_count, max_minutes=max_minutes
         ).reindex(columns=RECOMMENDATION_COLUMNS)
-        collaborative = self.collaborative_recommender.recommend(
-            user_id, top_k=candidate_count, max_minutes=max_minutes
-        )
-        collaborative = collaborative.reindex(
-            columns=["recipe_id", "title", "predicted_preference", "minutes", "source"]
+        if content.empty:
+            return pd.DataFrame(
+                columns=RECOMMENDATION_COLUMNS + ["predicted_preference", "hybrid_score"]
+            )
+
+        collaborative = self.collaborative_recommender.predict_preferences_for_items(
+            user_id, content["recipe_id"].tolist()
         )
 
         if content.empty and collaborative.empty:
@@ -64,17 +88,15 @@ class HybridRecommender:
             }
         )
         merged = content.merge(
-            collaborative[
-                ["recipe_id", "cf_title", "predicted_preference", "cf_minutes", "cf_source"]
-            ],
+            collaborative[["recipe_id", "predicted_preference"]],
             on="recipe_id",
-            how="outer",
+            how="left",
             validate="one_to_one",
         )
 
-        merged["title"] = merged["content_title"].fillna(merged["cf_title"])
-        merged["minutes"] = merged["content_minutes"].combine_first(merged["cf_minutes"])
-        merged["source"] = merged["content_source"].fillna(merged["cf_source"]).fillna("Food.com")
+        merged["title"] = merged["content_title"]
+        merged["minutes"] = merged["content_minutes"]
+        merged["source"] = merged["content_source"].fillna("Food.com")
         merged["content_score"] = (
             pd.to_numeric(merged["content_score"], errors="coerce").fillna(0.0).clip(0.0, 1.0)
         )
@@ -82,11 +104,15 @@ class HybridRecommender:
             pd.to_numeric(merged["ingredient_coverage"], errors="coerce").fillna(0.0).clip(0.0, 1.0)
         )
         preference = pd.to_numeric(merged["predicted_preference"], errors="coerce")
-        merged["preference_score"] = ((preference - 1.0) / 4.0).clip(0.0, 1.0).fillna(0.0)
+        merged["preference_score"] = ((preference - 1.0) / 4.0).clip(0.0, 1.0)
 
         alpha, beta = self.weights_for_user(user_id)
-        merged["hybrid_score"] = alpha * merged["content_score"] + beta * merged["preference_score"]
-
+        merged["hybrid_score"] = alpha * merged["content_score"] + beta * merged[
+            "preference_score"
+        ].fillna(0.0)
+        merged["hybrid_score"] = merged["hybrid_score"].where(
+            preference.notna(), merged["content_score"]
+        )
         if max_minutes is not None:
             minutes = pd.to_numeric(merged["minutes"], errors="coerce")
             # Keep the same strict time-limit behavior as ContentBasedRecommender:

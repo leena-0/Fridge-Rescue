@@ -218,12 +218,16 @@ uv run python -m fridge_rescue.evaluation.run_evaluation \
   --weight-step 0.1
 ```
 
-`--users 0`을 사용하면 조건을 만족하는 전체 사용자를 평가할 수 있지만 실행 시간과 메모리 사용량이 크게 증가합니다.
+`--users 0`을 사용하면 조건을 만족하는 전체 사용자를 평가할 수 있지만 실행 시간과 메모리 사용량이 크게
+증가합니다
 
-```text
+ ```text
 outputs/tables/model_comparison.csv
 outputs/tables/hybrid_weight_search.csv
-```
+
+현재 Content-based와 Collaborative 모드를 사용할 수 있습니다. Hybrid 모드도 연결되어 있으나, 추천 실행
+후 화면 갱신 문제가 확인되어 개선 중입니다. 신규 사용자는 사용자 이력이 필요한 방식을 선택해도
+Content-based로 fallback합니다.
 
 ### Protocol B 실행
 
