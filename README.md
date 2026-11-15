@@ -53,7 +53,7 @@
 - 사용자·레시피 최소 활동량 기준은 train에서만 계산해 데이터 누수를 방지합니다.
 - RecipeNLG에서 Food.com URL 및 정규화 제목·재료 지문과 정확히 겹치는 항목을 제거합니다.
 
-> **RecipeNLG 출처 제한:** 최종 실험에서는 공식 다운로드 경로에서 파일을 확보하지 못해 Hugging Face의 `Mahimas/recipenlg` 미러를 사용했습니다. 공식 배포본과 완전히 동일한지는 별도로 검증하지 않았으며, 사용 전 데이터 출처와 라이선스 조건을 확인해야 합니다.
+> **RecipeNLG 데이터 출처:** 외부 레시피 검색 평가에는 Hugging Face의 [Mahimas/recipenlg](https://huggingface.co/datasets/Mahimas/recipenlg) 데이터셋을 활용했습니다. RecipeNLG 관련 연구 자료를 참고했으며, Food.com으로 구축한 콘텐츠 기반 추천 모델을 별도의 레시피 데이터셋에 적용해 검색 성능을 평가했습니다. 원본 데이터 파일은 저장소에 포함하지 않습니다.
 
 ## 4. 추천 모델
 
@@ -106,32 +106,36 @@ $$
 
 ## 6. 실험 결과
 
-### Protocol A — Food.com 사용자 100명 표본
+### Protocol A — Food.com 선호도 순위 평가
 
-| Model | Precision@10 | Recall@10 | NDCG@10 |
-|---|---:|---:|---:|
-| Content-based | 0.001000 | 0.000133 | 0.000851 |
-| Item-KNN | 0.002000 | 0.002476 | 0.001969 |
-| **Hybrid** | **0.002000** | **0.010133** | **0.003742** |
+| Model | Precision@10 | Recall@10 | NDCG@10 | Evaluated users | Users with hits |
+|---|---:|---:|---:|---:|---:|
+| Content-based | 0.001190 | 0.011905 | 0.005952 | 84 | 1 |
+| Item-KNN | 0.000000 | 0.000000 | 0.000000 | 84 | 0 |
+| Hybrid | 0.000000 | 0.000000 | 0.000000 | 84 | 0 |
 
-Validation에서 선택된 가중치는 Content-based 0.6, Item-KNN 0.4입니다. 100명 표본에서는 Hybrid가 가장 높은 Recall@10과 NDCG@10을 기록했습니다. 다만 절대 지표가 낮고 표본 평가이므로 전체 사용자에 대한 일반화 결과로 해석하지 않습니다.
+Validation 데이터로 100명의 평가 대상을 선정했으며, 이 중 test에서 평가 가능한 정답 레시피가 있는 84명을 최종 평가에 사용했습니다. Validation에서 선택된 가중치는 Content-based 0.0, Item-KNN 1.0이었고 validation NDCG@10은 0.005124였습니다.
+
+이번 test 결과에서는 Content-based에서만 hit이 확인됐으며, Item-KNN과 Hybrid에서는 hit이 발생하지 않았습니다. 따라서 이번 평가만으로 협업 필터링이나 Hybrid가 성능을 개선했다고 판단하기는 어렵습니다.
 
 ### Protocol B — Partial-Ingredient Retrieval
 
+Protocol B는 입력 재료의 일부만 제공했을 때 목표 레시피를 검색할 수 있는지 평가합니다. Food.com과 RecipeNLG에서 재료 유지율 50%, 70%, 90% 조건을 사용했으며, 각 조건은 seed 42, 43, 44의 결과를 평균했습니다.
+
 | Dataset | Ingredient Retention | Hit@10 | MRR@10 |
 |---|---:|---:|---:|
-| Food.com Test | 50% | 0.946667 | 0.855001 |
-| Food.com Test | 70% | 0.990000 | 0.962452 |
-| Food.com Test | 90% | 0.990000 | 0.973286 |
-| RecipeNLG External | 50% | 0.850000 | 0.664926 |
-| RecipeNLG External | 70% | 0.980000 | 0.896884 |
-| RecipeNLG External | 90% | 0.980000 | 0.932667 |
+| Food.com Test | 50% | 0.930000 | 0.765660 |
+| Food.com Test | 70% | 1.000000 | 0.973667 |
+| Food.com Test | 90% | 1.000000 | 0.987778 |
+| RecipeNLG External | 50% | 0.853333 | 0.667311 |
+| RecipeNLG External | 70% | 0.983333 | 0.895439 |
+| RecipeNLG External | 90% | 0.983333 | 0.932889 |
 
-Food.com과 RecipeNLG 모두 입력 재료 비율이 높아질수록 검색 성능이 향상됐습니다. RecipeNLG 결과는 전체 약 220만 개가 아니라 약 100,000개 후보 표본과 목표 레시피 100개를 사용한 결과입니다.
+Food.com 카탈로그는 231,636개이며, RecipeNLG 외부 카탈로그는 2,061,951개입니다. RecipeNLG 평가는 이 중 100,000개 후보를 표본으로 사용했습니다. 따라서 전체 카탈로그를 대상으로 한 전수 평가 결과는 아닙니다.
 
 ## 7. 결과 해석과 한계
 
-- Hybrid가 표본 평가에서 단일 모델보다 높은 순위 품질을 보였지만 전체 사용자 평가가 필요합니다.
+- Protocol A의 최신 test 결과에서는 Content-based에서만 hit이 확인됐으며, Item-KNN과 Hybrid에서는 hit이 발생하지 않았습니다. 현재 결과만으로 Hybrid의 성능 우위를 주장하기 어렵습니다.
 - Protocol A의 pantry는 실제 냉장고 기록이 아니라 사용자가 좋아한 레시피의 재료로 만든 proxy입니다.
 - RecipeNLG 평가는 전체 카탈로그가 아닌 후보 표본을 사용했습니다.
 - RecipeNLG 미러와 공식 배포본의 완전한 동일성은 확인하지 못했습니다.
@@ -218,16 +222,16 @@ uv run python -m fridge_rescue.evaluation.run_evaluation \
   --weight-step 0.1
 ```
 
-`--users 0`을 사용하면 조건을 만족하는 전체 사용자를 평가할 수 있지만 실행 시간과 메모리 사용량이 크게
-증가합니다
+`--users 0`을 사용하면 조건을 만족하는 전체 사용자를 평가할 수 있습니다. 다만 평가 대상이 늘어나므로 실행 시간과 메모리 사용량이 증가합니다.
 
- ```text
+Protocol A 결과 파일:
+
+```text
 outputs/tables/model_comparison.csv
 outputs/tables/hybrid_weight_search.csv
+```
 
-현재 Content-based와 Collaborative 모드를 사용할 수 있습니다. Hybrid 모드도 연결되어 있으나, 추천 실행
-후 화면 갱신 문제가 확인되어 개선 중입니다. 신규 사용자는 사용자 이력이 필요한 방식을 선택해도
-Content-based로 fallback합니다.
+Streamlit 앱에서는 Content-based, Item-KNN, Hybrid 추천 모드를 사용할 수 있습니다. 신규 사용자는 사용자 평점 이력이 없으므로 협업 필터링 대신 Content-based 추천으로 fallback합니다.
 
 ### Protocol B 실행
 
@@ -236,6 +240,8 @@ uv run python -m fridge_rescue.evaluation.run_protocol_b \
   --targets-per-dataset 100 \
   --recipenlg-candidates 100000
 ```
+
+Protocol B 결과 파일:
 
 ```text
 outputs/tables/protocol_b_results.csv
