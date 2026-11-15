@@ -103,32 +103,45 @@ def split_interactions_per_user(
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, Any]]:
     """Split each user 80/10/10; users with fewer than three records remain train-only."""
 
-    assignments: list[pd.DataFrame] = []
-    train_only_users = 0
-    train_only_interactions = 0
+    if interactions.empty:
+        assigned = interactions.assign(split=pd.Series(dtype="string"))
+        train_only_users = 0
+        train_only_interactions = 0
+    else:
+        # Sort once globally instead of sorting and copying every user's DataFrame.
+        assigned = interactions.sort_values(
+            ["user_id", "recipe_id", "date", "_input_order"],
+            kind="stable",
+        ).copy()
 
-    for user_id, group in interactions.groupby("user_id", sort=True):
-        ordered = group.sort_values(["recipe_id", "date", "_input_order"], kind="stable").copy()
-        size = len(ordered)
-        labels = np.full(size, "train", dtype=object)
-        if size < 3:
-            train_only_users += 1
-            train_only_interactions += size
-        else:
+        labels = np.full(len(assigned), "train", dtype=object)
+        train_only_users = 0
+        train_only_interactions = 0
+
+        # The global sort already preserves the required order within each user.
+        for user_id, positions in assigned.groupby(
+            "user_id", sort=False
+        ).indices.items():
+            size = len(positions)
+
+            if size < 3:
+                train_only_users += 1
+                train_only_interactions += size
+                continue
+
             holdout_size = max(1, int(np.floor(size * 0.1 + 0.5)))
             while 2 * holdout_size >= size:
                 holdout_size -= 1
+
             rng = np.random.default_rng(_stable_user_seed(random_seed, user_id))
             permutation = rng.permutation(size)
-            labels[permutation[:holdout_size]] = "test"
-            labels[permutation[holdout_size : 2 * holdout_size]] = "validation"
-        ordered["split"] = labels
-        assignments.append(ordered)
 
-    if assignments:
-        assigned = pd.concat(assignments, ignore_index=True)
-    else:
-        assigned = interactions.assign(split=pd.Series(dtype="string"))
+            labels[positions[permutation[:holdout_size]]] = "test"
+            labels[
+                positions[permutation[holdout_size : 2 * holdout_size]]
+            ] = "validation"
+
+        assigned["split"] = labels
 
     output_columns = [column for column in assigned.columns if column != "_input_order"]
 

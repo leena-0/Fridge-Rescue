@@ -105,7 +105,7 @@ def _ingredient_badges(values, empty_text="없음"):
     return " · ".join(f"`{item}`" for item in items) if items else empty_text
 
 
-def _render_recommendations(results):
+def _render_recommendations(results, mode):
     """Display recipe recommendation results in the Streamlit interface.
 
     Args:
@@ -123,20 +123,32 @@ def _render_recommendations(results):
             a, b, c = st.columns([5, 1.4, 1.4])
             a.markdown(f"### {rank}. {row.title}")
             a.caption(f"ID: {row.recipe_id} · 출처: {row.source}")
-            score = getattr(row, "hybrid_score", None)
-            if score is None or pd.isna(score):
+            if mode is RecommendationMode.COLLABORATIVE:
+                score = getattr(row, "predicted_preference", None)
+                if score is None or pd.isna(score):
+                    b.metric("예측 선호도", "정보 없음")
+                else:
+                    b.metric("예측 선호도", f"{float(score):.2f} / 5")
+            elif mode is RecommendationMode.HYBRID:
+                score = getattr(row, "hybrid_score", None)
+                if score is None or pd.isna(score):
+                    score = getattr(row, "content_score", 0.0)
+                b.metric("Hybrid 점수", f"{float(score):.3f}")
+            else:
                 score = getattr(row, "content_score", 0.0)
-            b.metric("추천 점수", f"{float(score):.3f}")
+                b.metric("재료 유사도", f"{float(score):.3f}")
             minutes = row.minutes
             c.metric("조리 시간", f"{minutes:g}분" if pd.notna(minutes) else "정보 없음")
-            st.progress(
-                float(row.ingredient_coverage), text=f"재료 coverage {row.ingredient_coverage:.1%}"
-            )
-            st.markdown("**일치 재료**  " + _ingredient_badges(row.matched_ingredients))
-            st.markdown(
-                f"**부족 재료 {row.missing_count}개**  "
-                + _ingredient_badges(row.missing_ingredients, "추가 재료 없음")
-            )
+            if mode is not RecommendationMode.COLLABORATIVE:
+                st.progress(
+                    float(row.ingredient_coverage),
+                    text=f"재료 coverage {row.ingredient_coverage:.1%}",
+                )
+                st.markdown("**일치 재료**  " + _ingredient_badges(row.matched_ingredients))
+                st.markdown(
+                    f"**부족 재료 {row.missing_count}개**  "
+                    + _ingredient_badges(row.missing_ingredients, "추가 재료 없음")
+                )
             if hasattr(row, "predicted_preference") and pd.notna(row.predicted_preference):
                 st.caption(f"KNN 예측 선호도: {row.predicted_preference:.2f} / 5")
 
@@ -188,7 +200,7 @@ if submitted:
         )
         if response.fallback_reason:
             st.info(response.fallback_reason)
-        _render_recommendations(response.results)
+        _render_recommendations(response.results, response.effective_mode)
     except (FileNotFoundError, ValueError, RuntimeError) as error:
         st.error(str(error))
 

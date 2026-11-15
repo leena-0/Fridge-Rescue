@@ -180,6 +180,59 @@ class ContentBasedRecommender:
             raise ValueError("At least one valid ingredient is required")
         return normalized
 
+    def score_recipes(
+        self,
+        ingredients: list[str] | tuple[str, ...] | str,
+        recipe_ids: list | tuple,
+        *,
+        max_minutes: float | None = None,
+    ) -> pd.DataFrame:
+        """Score specified recipes using the same ingredient metrics as recommend."""
+
+        normalized_query = self.normalize_query(ingredients)
+        query_set = frozenset(normalized_query)
+        requested_ids = set(recipe_ids)
+        rows = []
+
+        for candidate in self._recipes:
+            if candidate.recipe_id not in requested_ids:
+                continue
+
+            if max_minutes is not None and (
+                candidate.minutes is None or candidate.minutes > max_minutes
+            ):
+                continue
+
+            matched_set = query_set & candidate.ingredient_set
+            if not matched_set:
+                continue
+
+            matched = [
+                item for item in candidate.ingredients if item in matched_set
+            ]
+            missing = [
+                item for item in candidate.ingredients if item not in query_set
+            ]
+
+            rows.append(
+                {
+                    "recipe_id": candidate.recipe_id,
+                    "title": candidate.title,
+                    "content_score": len(matched_set)
+                    / len(query_set | candidate.ingredient_set),
+                    "ingredient_coverage": len(matched_set)
+                    / len(candidate.ingredient_set),
+                    "matched_ingredients": matched,
+                    "missing_ingredients": missing,
+                    "missing_count": len(missing),
+                    "minutes": _display_minutes(candidate.minutes),
+                    "source": candidate.source,
+                }
+            )
+
+        return pd.DataFrame.from_records(rows, columns=RECOMMENDATION_COLUMNS)
+
+
     def recommend(
         self,
         ingredients: list[str] | tuple[str, ...] | str,

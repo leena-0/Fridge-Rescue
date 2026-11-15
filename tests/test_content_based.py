@@ -99,3 +99,32 @@ def test_invalid_queries_raise_clear_errors(
 
     with pytest.raises(ValueError, match=message):
         recommender.recommend(ingredients, top_k=top_k, max_minutes=max_minutes)
+
+
+def test_score_recipes_returns_ingredient_metrics_for_selected_ids() -> None:
+    recommender = ContentBasedRecommender(_recipes())
+
+    result = recommender.score_recipes(["egg", "milk"], [1, 2, 4])
+
+    assert result["recipe_id"].tolist() == [1, 2]
+    assert math.isclose(result.loc[0, "content_score"], 2 / 3)
+    assert math.isclose(result.loc[0, "ingredient_coverage"], 2 / 3)
+    assert result.loc[0, "matched_ingredients"] == ["egg", "milk"]
+    assert result.loc[0, "missing_ingredients"] == ["salt"]
+
+
+def test_score_recipes_excludes_zero_overlap_and_unknown_ids() -> None:
+    recommender = ContentBasedRecommender(_recipes())
+
+    result = recommender.score_recipes(["rice"], [1, 2, 999])
+
+    assert result.empty
+    assert result.columns.tolist() == RECOMMENDATION_COLUMNS
+
+
+def test_score_recipes_applies_strict_time_limit() -> None:
+    recommender = ContentBasedRecommender(_recipes())
+
+    result = recommender.score_recipes(["egg"], [1, 2, 3], max_minutes=20)
+
+    assert result["recipe_id"].tolist() == [1]

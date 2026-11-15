@@ -89,49 +89,64 @@ class ItemKNNRecommender:
         self.neighbor_model = NearestNeighbors(metric="cosine", algorithm="brute", n_jobs=2)
         self.neighbor_model.fit(self.item_user_matrix)
 
+        # Cache item neighbors to avoid repeated nearest-neighbor searches.
+        self._neighbor_cache: dict[int, list[tuple[int, float]]] = {}
+
         self.user_rated_items = {
             i: set(self.user_item_matrix[i].indices.tolist()) for i in range(len(self.users))
         }
         self.recipe_metadata = self.recipes.set_index("recipe_id")
 
-    def _neighbors_for_item(self, item_idx: int):
-        """Find reliable neighboring recipes for a target recipe.
-
-        Args:
-            item_idx: Internal index of the target recipe.
-        Returns:
-            List of (neighbor index, adjusted similarity) tuples.
-        """
-        # Retrieve a wider pool because candidates with too few co-raters
-        # are discarded after the nearest-neighbor search.
-        pool_size = min(max(self.n_neighbors * 5, self.n_neighbors + 1), len(self.recipe_ids))
-        distances, indices = self.neighbor_model.kneighbors(
-            self.item_user_matrix[item_idx], n_neighbors=pool_size
+    def _neighbors_for_items(self, item_indices, *, batch_size=128):
+        """Find and cache neighbors for multiple recipes in batches."""
+        missing = list(dict.fromkeys(
+            int(idx) for idx in item_indices
+            if int(idx) not in self._neighbor_cache
+        ))
+        pool_size = min(
+            max(self.n_neighbors * 5, self.n_neighbors + 1),
+            len(self.recipe_ids),
         )
 
-        candidate_rows = self.item_user_binary[indices[0]]
-        target_row = self.item_user_binary[item_idx]
-        common_users = (candidate_rows @ target_row.T).toarray().ravel()
+        for start in range(0, len(missing), batch_size):
+            batch = missing[start:start + batch_size]
+            distances, indices = self.neighbor_model.kneighbors(
+                self.item_user_matrix[batch],
+                n_neighbors=pool_size,
+            )
 
-        neighbors = []
-        for distance, neighbor_idx, overlap in zip(
-            distances[0], indices[0], common_users, strict=True
-        ):
-            if neighbor_idx == item_idx or overlap < self.min_common_users:
-                continue
+            for row, item_idx in enumerate(batch):
+                candidate_rows = self.item_user_binary[indices[row]]
+                target_row = self.item_user_binary[item_idx]
+                common_users = (candidate_rows @ target_row.T).toarray().ravel()
 
-            cosine_similarity = 1.0 - float(distance)
-            # Shrink similarities supported by few common raters.
-            reliability = float(overlap) / (float(overlap) + self.similarity_shrinkage)
-            adjusted_similarity = cosine_similarity * reliability
+                neighbors = []
+                for distance, neighbor_idx, overlap in zip(
+                    distances[row], indices[row], common_users, strict=True
+                ):
+                    if neighbor_idx == item_idx or overlap < self.min_common_users:
+                        continue
 
-            if adjusted_similarity > self.min_similarity:
-                neighbors.append((int(neighbor_idx), adjusted_similarity))
+                    cosine_similarity = 1.0 - float(distance)
+                    reliability = float(overlap) / (
+                        float(overlap) + self.similarity_shrinkage
+                    )
+                    adjusted_similarity = cosine_similarity * reliability
 
-            if len(neighbors) >= self.n_neighbors:
-                break
+                    if adjusted_similarity > self.min_similarity:
+                        neighbors.append((int(neighbor_idx), adjusted_similarity))
 
-        return neighbors
+                    if len(neighbors) >= self.n_neighbors:
+                        break
+
+                self._neighbor_cache[item_idx] = neighbors
+
+    def _neighbors_for_item(self, item_idx: int):
+        """Return cached neighbors, calculating them if necessary."""
+        if item_idx not in self._neighbor_cache:
+            self._neighbors_for_items([item_idx])
+        return self._neighbor_cache[item_idx]
+
 
     def predict_preference(self, user_id, recipe_id) -> float | None:
         """Predict a user's rating for one recipe.
@@ -205,21 +220,27 @@ class ItemKNNRecommender:
             denominator = denominators.get(recipe_idx, 0.0)
 
             if denominator == 0.0:
+                raw_prediction = None
                 prediction = None
             else:
-                prediction = user_mean + numerators[recipe_idx] / denominator
-                prediction = float(np.clip(prediction, 1.0, 5.0))
+                raw_prediction = user_mean + numerators[recipe_idx] / denominator
+                prediction = float(np.clip(raw_prediction, 1.0, 5.0))
 
             predictions.append(
                 {
                     "recipe_id": recipe_id,
                     "predicted_preference": prediction,
+                    "preference_rank_score": raw_prediction,
                 }
             )
 
         return pd.DataFrame(
             predictions,
-            columns=["recipe_id", "predicted_preference"],
+            columns=[
+                "recipe_id",
+                "predicted_preference",
+                "preference_rank_score",
+            ],
         )
 
     def recommend(
@@ -247,6 +268,8 @@ class ItemKNNRecommender:
 
         numerators: dict[int, float] = {}
         denominators: dict[int, float] = {}
+        self._neighbors_for_items(rated_items)
+
         for rated_idx in rated_items:
             centered_rating = float(self.user_item_matrix[user_idx, rated_idx])
             for candidate_idx, similarity in self._neighbors_for_item(rated_idx):
@@ -270,12 +293,17 @@ class ItemKNNRecommender:
             else:
                 minutes = None
             denominator = denominators[recipe_idx]
-            prediction = user_mean if denominator == 0.0 else user_mean + numerator / denominator
+            raw_prediction = (
+                user_mean
+                if denominator == 0.0
+                else user_mean + numerator / denominator
+            )
             candidates.append(
                 {
                     "recipe_id": recipe_id,
                     "title": metadata.get("title", str(recipe_id)),
-                    "predicted_preference": float(np.clip(prediction, 1.0, 5.0)),
+                    "predicted_preference": float(np.clip(raw_prediction, 1.0, 5.0)),
+                    "preference_rank_score": float(raw_prediction),
                     "content_score": 0.0,
                     "ingredient_coverage": 0.0,
                     "matched_ingredients": [],
@@ -289,10 +317,13 @@ class ItemKNNRecommender:
         if not candidates:
             return pd.DataFrame(columns=empty_columns)
         results = pd.DataFrame(candidates)
-        return (
+        ranked = (
             results.sort_values(
-                ["predicted_preference", "recipe_id"], ascending=[False, True], kind="stable"
+                ["preference_rank_score", "recipe_id"],
+                ascending=[False, True],
+                kind="stable",
             )
             .head(top_k)
             .reset_index(drop=True)
         )
+        return ranked.drop(columns=["preference_rank_score"])

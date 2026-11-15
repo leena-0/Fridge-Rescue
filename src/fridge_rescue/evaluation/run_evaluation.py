@@ -60,9 +60,10 @@ def _content_scores(pantry: list[str], candidate_ids: list, recipe_ingredients: 
 
 
 def _knn_scores(model: ItemKNNRecommender, user_id, candidate_ids: list) -> np.ndarray:
-    """Score every catalog candidate; unsupported items receive the user's mean rating."""
+    """Return predictions; unsupported candidates are represented by NaN."""
+    scores = np.full(len(candidate_ids), np.nan, dtype=np.float32)
     if user_id not in model.user_to_index:
-        return np.full(len(candidate_ids), 3.0, dtype=np.float32)
+        return scores
 
     user_idx = model.user_to_index[user_id]
     rated_items = model.user_rated_items[user_idx]
@@ -80,7 +81,6 @@ def _knn_scores(model: ItemKNNRecommender, user_id, candidate_ids: list) -> np.n
             )
             denominators[candidate_idx] = denominators.get(candidate_idx, 0.0) + abs(similarity)
 
-    scores = np.full(len(candidate_ids), user_mean, dtype=np.float32)
     for position, recipe_id in enumerate(candidate_ids):
         recipe_idx = model.recipe_to_index.get(recipe_id)
         if recipe_idx is None or recipe_idx not in numerators:
@@ -183,12 +183,11 @@ def main() -> None:
     test_relevant = _relevant_by_user(test, eligible_ids, test_seen)
     train_activity = train.groupby("user_id").size()
 
-    # Tune and test on the same users who have relevant labels in both splits.
+    # Select the evaluation cohort using validation data only.
     cohort = [
         user_id
-        for user_id in test_relevant
-        if user_id in validation_relevant
-        and train_activity.get(user_id, 0) >= config.min_train_user_interactions
+        for user_id in validation_relevant
+        if train_activity.get(user_id, 0) >= config.min_train_user_interactions
     ]
     cohort = sorted(cohort, key=lambda value: str(value))
     if args.users and len(cohort) > args.users:
@@ -197,10 +196,15 @@ def main() -> None:
     if not candidate_ids:
         raise ValueError("No candidate recipes meet the train-only activity threshold")
     if not cohort:
-        raise ValueError("No users have eligible positive targets in both validation and test")
+        raise ValueError("No users have eligible positive validation targets")
+
+    test_evaluable_users = [user_id for user_id in cohort if user_id in test_relevant]
+    if not test_evaluable_users:
+        raise ValueError("No selected users have eligible positive test targets")
 
     print(f"Eligible candidate catalog: {len(candidate_ids):,} recipes")
-    print(f"Evaluation cohort: {len(cohort)} users")
+    print(f"Validation-selected cohort: {len(cohort)} users")
+    print(f"Users with eligible test targets: {len(test_evaluable_users)}")
     print("Scoring the full eligible catalog; no top-200 pre-truncation.")
 
     knn = ItemKNNRecommender(train, recipes, n_neighbors=args.neighbors)
@@ -228,14 +232,22 @@ def main() -> None:
             missing_values=None,
             use_content_ties=False,
         ):
-            ids = [candidate_ids[i] for i in positions]
-            vals = scores[positions]
+            position_array = np.asarray(positions, dtype=int)
+            vals = scores[position_array]
+            valid = vals > 0 if use_content_ties else np.isfinite(vals)
+            selected_positions = position_array[valid]
+            ids = [candidate_ids[i] for i in selected_positions]
+            vals = vals[valid]
+
+            if not ids:
+                return []
+
             if use_content_ties:
                 return _rank(
                     ids,
                     vals,
-                    coverage=coverage_values[positions],
-                    missing=missing_values[positions],
+                    coverage=coverage_values[selected_positions],
+                    missing=missing_values[selected_positions],
                     titles=titles,
                 )[: args.k]
             return _rank(ids, vals)[: args.k]
@@ -262,12 +274,19 @@ def main() -> None:
         trial = {}
         for user_id in cohort:
             content_score, cf_score = cached[user_id]
-            combined = alpha * content_score + beta * ((cf_score - 1.0) / 4.0)
+            cf_normalized = np.nan_to_num((cf_score - 1.0) / 4.0, nan=0.0)
+            combined = alpha * content_score + beta * cf_normalized
+            valid = ((alpha > 0) & (content_score > 0)) | (
+                (beta > 0) & np.isfinite(cf_score)
+            )
             blocked = train_seen.get(user_id, set())
-            positions = [i for i, rid in enumerate(candidate_ids) if rid not in blocked]
-            trial[user_id] = _rank([candidate_ids[i] for i in positions], combined[positions])[
-                : args.k
+            positions = [
+                i for i, rid in enumerate(candidate_ids)
+                if rid not in blocked and valid[i]
             ]
+            trial[user_id] = _rank(
+                [candidate_ids[i] for i in positions], combined[positions]
+            )[: args.k]
         score = _metrics(trial, {u: validation_relevant[u] for u in cohort}, args.k)[
             f"ndcg@{args.k}"
         ]
@@ -284,27 +303,37 @@ def main() -> None:
     best_beta = 1.0 - best_alpha
     for user_id in cohort:
         content_score, cf_score = cached[user_id]
-        combined = best_alpha * content_score + best_beta * ((cf_score - 1.0) / 4.0)
+        cf_normalized = np.nan_to_num((cf_score - 1.0) / 4.0, nan=0.0)
+        combined = best_alpha * content_score + best_beta * cf_normalized
+        valid = ((best_alpha > 0) & (content_score > 0)) | (
+            (best_beta > 0) & np.isfinite(cf_score)
+        )
         blocked = test_seen.get(user_id, set())
-        positions = [i for i, rid in enumerate(candidate_ids) if rid not in blocked]
+        positions = [
+            i for i, rid in enumerate(candidate_ids)
+            if rid not in blocked and valid[i]
+        ]
         test_recs.setdefault("Hybrid", {})[user_id] = _rank(
             [candidate_ids[i] for i in positions], combined[positions]
         )[: args.k]
 
-    final_relevant = {user_id: test_relevant[user_id] for user_id in cohort}
+    final_relevant = {
+        user_id: test_relevant[user_id]
+        for user_id in test_evaluable_users
+    }
     rows = []
     for model_name, recommendations in test_recs.items():
         metrics = _metrics(recommendations, final_relevant, args.k)
         hits = {
             user_id: len(set(recommendations.get(user_id, [])) & final_relevant[user_id])
-            for user_id in cohort
+            for user_id in test_evaluable_users
         }
         rows.append(
             {
                 "model": model_name,
                 **metrics,
                 "users_with_recommendations": sum(
-                    bool(recommendations.get(user_id)) for user_id in cohort
+                    bool(recommendations.get(user_id)) for user_id in test_evaluable_users
                 ),
                 "users_with_hits": sum(value > 0 for value in hits.values()),
                 "total_hits": sum(hits.values()),
